@@ -1,0 +1,342 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quickhelp
+
+---
+# ConfigMap for application configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quickhelp-config
+  namespace: quickhelp
+data:
+  NODE_ENV: "production"
+  LOG_LEVEL: "info"
+  API_PREFIX: "/api/v1"
+  FEATURE_MESH_NETWORKING: "true"
+  FEATURE_SIGNAL_PROTOCOL: "true"
+  FEATURE_LIGHTNING_PAYMENTS: "true"
+  FEATURE_ESCROW_SERVICE: "true"
+  FEATURE_REPUTATION_SYSTEM: "true"
+  FEATURE_CRDT_SYNC: "true"
+
+---
+# Secret for sensitive data
+apiVersion: v1
+kind: Secret
+metadata:
+  name: quickhelp-secrets
+  namespace: quickhelp
+type: Opaque
+stringData:
+  JWT_SECRET: "your_production_jwt_secret_key_here_min_32_chars"
+  SESSION_SECRET: "your_production_session_secret_here_min_32_chars"
+  ENCRYPTION_KEY: "your_production_encryption_key_here_min_32_chars"
+  DATABASE_URL: "postgresql://quickhelp:secure_password@postgres:5432/quickhelp_prod"
+  REDIS_URL: "redis://redis:6379"
+  LIGHTNING_API_KEY: "your_lightning_api_key"
+  SENTRY_DSN: "https://your_sentry_key@sentry.io/project_id"
+
+---
+# PostgreSQL StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: quickhelp
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_DB
+          value: quickhelp_prod
+        - name: POSTGRES_USER
+          value: quickhelp
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: quickhelp-secrets
+              key: DATABASE_PASSWORD
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U quickhelp
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U quickhelp
+          initialDelaySeconds: 5
+          periodSeconds: 10
+  volumeClaimTemplates:
+  - metadata:
+      name: postgres-storage
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 100Gi
+
+---
+# Redis Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: quickhelp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+---
+# QuickHelp Backend Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quickhelp-backend
+  namespace: quickhelp
+  labels:
+    app: quickhelp-backend
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: quickhelp-backend
+  template:
+    metadata:
+      labels:
+        app: quickhelp-backend
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - quickhelp-backend
+              topologyKey: kubernetes.io/hostname
+      containers:
+      - name: backend
+        image: quickhelp/backend:latest
+        imagePullPolicy: Always
+        ports:
+        - name: http
+          containerPort: 3000
+        - name: websocket
+          containerPort: 3001
+        - name: metrics
+          containerPort: 9090
+        envFrom:
+        - configMapRef:
+            name: quickhelp-config
+        - secretRef:
+            name: quickhelp-secrets
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: logs
+          mountPath: /var/log/quickhelp
+      volumes:
+      - name: logs
+        emptyDir: {}
+
+---
+# Service for Backend
+apiVersion: v1
+kind: Service
+metadata:
+  name: quickhelp-backend
+  namespace: quickhelp
+spec:
+  type: LoadBalancer
+  selector:
+    app: quickhelp-backend
+  ports:
+  - name: http
+    port: 80
+    targetPort: 3000
+  - name: websocket
+    port: 3001
+    targetPort: 3001
+  - name: metrics
+    port: 9090
+    targetPort: 9090
+
+---
+# Service for PostgreSQL
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: quickhelp
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
+
+---
+# Service for Redis
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: quickhelp
+spec:
+  selector:
+    app: redis
+  ports:
+  - port: 6379
+    targetPort: 6379
+
+---
+# HorizontalPodAutoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: quickhelp-backend-hpa
+  namespace: quickhelp
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: quickhelp-backend
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+
+---
+# NetworkPolicy for security
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: quickhelp-network-policy
+  namespace: quickhelp
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: quickhelp
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: quickhelp
+  - to:
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 53

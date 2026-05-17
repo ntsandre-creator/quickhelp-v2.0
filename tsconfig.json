@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "baseUrl": ".",
+    "paths": {
+      "@quickhelp/crypto": ["packages/crypto/src"],
+      "@quickhelp/database": ["packages/database/src"],
+      "@quickhelp/mesh": ["packages/mesh/src"],
+      "@quickhelp/protocol": ["packages/protocol/src"],
+      "@quickhelp/ui": ["packages/ui/src"],
+      "@quickhelp/common": ["packages/common/src"]
+    }
+  },
+  "include": ["packages/**/*.ts", "packages/**/*.tsx"],
+  "exclude": ["node_modules", "**/dist", "**/build"]
+}
